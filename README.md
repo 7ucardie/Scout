@@ -34,13 +34,20 @@ only, as Redline and Ignition see it: never the contents of traffic or files.
 
 `scout` opens the findings as a table, the most standing out first, with a search and **Only unusual**.
 Select one and the inspector shows why it stands out, its process and path, and what you can do: **Follow**,
-**Inspect in Redline**, **Show in Ignition**, **Show in Relay**, **Copy Path** (the Finding menu offers the
-same). **Look Again** (⌘R) asks the apps again; the status line names any app that could not be asked.
+**Inspect in Redline**, **Show in Ignition**, **Show in Relay**, **Copy Path**, and in Patina
+**Contain…** (the Finding menu offers the same). **Look Again** (⌘R) asks the apps again; the status line names any app that could not be asked.
 Following opens a panel below with what is new, newest last, and **Stop**. Following goes on while another
 section of Patina is on screen: you asked for it.
 
 In Patina, Scout is a section like the others, and its links open the other apps on what you were looking
 at. On its own, it asks the apps' command lines and shows a link as the command to run.
+
+**Contain…** hands the finding to [Contain](https://github.com/7ucardie/Contain), the one app of the
+suite that acts, with every target it has: its process; the file it is about (the program of a startup
+item, a process's executable; not a program that is gone); and each remote address its process talks to,
+never a loopback or unspecified one. Contain only fills them in, and asks in its own dialog before
+anything happens: for Scout it is a link, never an action. Greyed out when the finding has none of these.
+On its own Scout leaves it out, since Contain takes no target from a command line.
 
 ## Command line
 
@@ -63,8 +70,9 @@ next to `redline-cli`, `ignition-cli` and `relay-cli` from their releases. Or bu
 ## Rules
 
 - **Scout only reads.** It never stops, pauses, disables or blocks anything. Acting on what it finds is for
-  the apps that already can, behind their dialogs (Redline's Quit, Ignition's Disable), and later for a
-  separate, optional app ([Patina#8](https://github.com/7ucardie/Patina/issues/8)).
+  the apps that already can, behind their dialogs (Redline's Quit, Ignition's Disable), and for
+  [Contain](https://github.com/7ucardie/Contain), a separate, optional app that Contain… links to
+  ([Patina#8](https://github.com/7ucardie/Patina/issues/8)).
 - Nothing leaves the Mac. No lookup online.
 - Never a process's command line or environment.
 

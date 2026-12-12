@@ -17,13 +17,15 @@ cargo test --locked
 They run on macOS and Linux alike: Scout reads JSON, not the kernel. Keep rules and diffs in plain
 functions with a fixture test: `findings::find`, `odd_place`, `system_or_app`, `follow::snapshot`, `diff`,
 `new_startup_items`, `cli::parse`, `report`, `follow_loop` (with a fake `Source`), and for the window
-`actions_for`, `visible`, `menus` and `menu_action`. Fixtures use
+`actions_for`, `contain_links`, `visible`, `menus` and `menu_action`. Fixtures use
 documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) and example.com/.net/.org, never real ones.
 
 ## Rules
 
 - Scout only reads. No call stops, pauses, signals, disables or blocks anything; acting belongs to the
-  apps that already can, behind their dialogs, and to a separate optional app (Patina#8).
+  apps that already can, behind their dialogs, and to Contain (Patina#8). Scout reaches Contain only
+  through `Link::ContainProcess`, `ContainFile` and `ContainAddress`, raised by Contain… embedded;
+  on its own Scout leaves Contain… out.
 - Scout knows none of the other apps' code. Its facts come through `source::Source` as each app's
   `--json` output; `Commands` runs `ignition-cli`, `redline-cli` and `relay-cli`, Patina will hand over
   its own. A new fact is a method there, with the arguments in a plain function.
@@ -35,7 +37,8 @@ documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) and example.com/.
 - The window never waits: looking and following run on threads of their own and answer over a channel.
   Embedded it never sets visuals; Patina owns the look. The inspector's buttons and the Finding menu are
   built from `actions_for`, and an action is a line there; none acts on a process.
-- `App::embedded`, `logic`, `ui`, `menus`, `menu_action`, `take_links` and `show_search` are what Patina
-  builds against: change them together with Patina. src/menu.rs keeps the other apps' menu types field
+- `App::embedded`, `logic`, `ui`, `menus`, `menu_action`, `take_links` (and the `Link` it returns, which
+  Patina's src/parts.rs maps) and `show_search` are what Patina builds against: change them together
+  with Patina. src/menu.rs keeps the other apps' menu types field
   for field.
 - Comment only the why. Update README.md when a finding, option or script changes.

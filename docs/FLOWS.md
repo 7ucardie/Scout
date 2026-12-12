@@ -26,8 +26,14 @@ flowchart TD
     B -- "watch it" --> F["Follow"]
     F --> G["Every 2 s: new connections,<br/>children, files; startup items every 15 s"]
     G --> H{"Act?"}
-    H -- "yes" --> I["Contain: pause, quarantine, block<br/>(a separate app, behind a dialog)"]
+    B -- "act on it (in Patina)" --> J["Contain…"]
+    H -- "yes" --> J
+    J --> K["Links: its process, its file,<br/>remote addresses (not loopback)"]
+    K --> I["Contain fills them in: pause, quarantine, block<br/>(a separate app, asks in its own dialog)"]
 ```
+
+Contain… is only there in Patina: Scout raises links, Patina opens Contain on them. Scout itself never
+acts.
 
 ## On a server
 

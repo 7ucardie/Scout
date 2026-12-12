@@ -2,11 +2,13 @@
 //! one, and Follow. Every question to the other apps runs on a thread of its own, so the window never
 //! waits; and nothing here acts on what it shows: a link hands the finding to the app that can.
 
-use crate::findings::{self, Facts, Finding, level_word};
+use crate::findings::{self, Facts, Finding, Rule, level_word};
 use crate::follow::{self, Event};
 use crate::menu::{Menu, MenuItem};
 use crate::source::Source;
 use eframe::egui;
+use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -25,6 +27,13 @@ pub enum Link {
     Startup(String),
     /// A search in Relay, for a process's connections.
     Network(String),
+    /// Contain, the one app of the suite that acts, filled in with a process; it asks in its own
+    /// dialog before anything happens.
+    ContainProcess(i32),
+    /// Contain, filled in with a file to quarantine.
+    ContainFile(PathBuf),
+    /// Contain, filled in with a remote address to block.
+    ContainAddress(String),
 }
 
 enum Msg {
@@ -42,11 +51,44 @@ enum Msg {
 pub enum Action {
     Follow(i32, String),
     Link(Link),
+    /// Every target of the finding at once, for Contain.
+    Contain(Vec<Link>),
     CopyPath(String),
 }
 
-/// The actions a finding offers, in the order shown. Plain, so it is tested.
-pub fn actions_for(f: &Finding) -> Vec<(String, Action)> {
+impl Action {
+    /// Contain with nothing to fill in is shown, but greyed out.
+    pub fn enabled(&self) -> bool {
+        !matches!(self, Action::Contain(links) if links.is_empty())
+    }
+}
+
+/// What Contain is handed for a finding: its process, the file it is about, and the remote
+/// addresses its process talks to. Plain, so it is tested.
+pub fn contain_links(f: &Finding) -> Vec<Link> {
+    let mut out = Vec::new();
+    if let Some(pid) = f.pid {
+        out.push(Link::ContainProcess(pid));
+    }
+    // A program that is gone leaves nothing to quarantine.
+    if let Some(path) = f.path.as_deref().filter(|p| !p.is_empty())
+        && f.rule != Rule::MissingProgram
+    {
+        out.push(Link::ContainFile(PathBuf::from(path)));
+    }
+    for addr in &f.remotes {
+        // Blocking this Mac's own or no address would only break things here.
+        let ip = addr.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
+        if ip.is_some_and(|ip| !ip.is_loopback() && !ip.is_unspecified()) {
+            out.push(Link::ContainAddress(addr.clone()));
+        }
+    }
+    out
+}
+
+/// The actions a finding offers, in the order shown. Plain, so it is tested. Contain only exists
+/// in Patina: on its own Scout has no way to hand it a target.
+pub fn actions_for(f: &Finding, embedded: bool) -> Vec<(String, Action)> {
     let mut out = Vec::new();
     if let Some(pid) = f.pid {
         out.push(("Follow".to_string(), Action::Follow(pid, f.subject.clone())));
@@ -69,6 +111,9 @@ pub fn actions_for(f: &Finding) -> Vec<(String, Action)> {
     }
     if let Some(path) = &f.path {
         out.push(("Copy Path".to_string(), Action::CopyPath(path.clone())));
+    }
+    if embedded {
+        out.push(("Contain…".to_string(), Action::Contain(contain_links(f))));
     }
     out
 }
@@ -291,8 +336,8 @@ impl App {
         let mut finding = Vec::new();
         match self.selected() {
             Some(f) => {
-                for (i, (label, _)) in actions_for(f).into_iter().enumerate() {
-                    finding.push(item(&format!("finding.{i}"), &label));
+                for (i, (label, action)) in actions_for(f, self.embedded).into_iter().enumerate() {
+                    finding.push(item(&format!("finding.{i}"), &label).enabled(action.enabled()));
                 }
             }
             None => finding.push(item("finding.none", "Select a Finding").enabled(false)),
@@ -333,8 +378,9 @@ impl App {
                     .and_then(|i| i.parse::<usize>().ok())
                     && let Some(action) = self
                         .selected()
-                        .and_then(|f| actions_for(f).into_iter().nth(i))
+                        .and_then(|f| actions_for(f, self.embedded).into_iter().nth(i))
                         .map(|(_, a)| a)
+                        .filter(Action::enabled)
                 {
                     self.apply(ctx, action);
                 }
@@ -346,17 +392,23 @@ impl App {
         match action {
             Action::Follow(pid, name) => self.follow(pid, &name),
             Action::CopyPath(path) => ctx.copy_text(path),
-            Action::Link(link) => {
-                if self.embedded {
-                    self.links.push(link);
-                } else {
-                    self.note = Some(match link {
-                        Link::Process(pid) => format!("In Redline: redline {pid}"),
-                        Link::Startup(name) => format!("In Ignition: ignition \"{name}\""),
-                        Link::Network(name) => format!("In Relay: search for \"{name}\""),
-                    });
-                }
-            }
+            Action::Link(link) => self.raise(link),
+            Action::Contain(links) => links.into_iter().for_each(|l| self.raise(l)),
+        }
+    }
+
+    fn raise(&mut self, link: Link) {
+        if self.embedded {
+            self.links.push(link);
+        } else {
+            self.note = Some(match link {
+                Link::Process(pid) => format!("In Redline: redline {pid}"),
+                Link::Startup(name) => format!("In Ignition: ignition \"{name}\""),
+                Link::Network(name) => format!("In Relay: search for \"{name}\""),
+                Link::ContainProcess(pid) => format!("In Contain: process {pid}"),
+                Link::ContainFile(path) => format!("In Contain: {}", path.display()),
+                Link::ContainAddress(addr) => format!("In Contain: {addr}"),
+            });
         }
     }
 
@@ -506,8 +558,11 @@ impl App {
                         ui.end_row();
                     });
                 ui.add_space(8.0);
-                for (label, action) in actions_for(&f) {
-                    if ui.button(label).clicked() {
+                for (label, action) in actions_for(&f, self.embedded) {
+                    if ui
+                        .add_enabled(action.enabled(), egui::Button::new(label))
+                        .clicked()
+                    {
                         *todo = Some(action);
                     }
                 }
@@ -652,8 +707,7 @@ impl eframe::App for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::findings::Rule;
-    use crate::menu::ids;
+    use crate::menu::{MenuItem, ids};
 
     fn finding(app: &'static str, pid: Option<i32>, weight: u8) -> Finding {
         Finding {
@@ -664,37 +718,159 @@ mod tests {
             path: Some("/Users/me/.updater/agent".into()),
             why: "Runs from a hidden folder (.updater)".into(),
             app,
+            remotes: Vec::new(),
         }
+    }
+
+    fn labels(f: &Finding, embedded: bool) -> Vec<String> {
+        actions_for(f, embedded)
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect()
     }
 
     #[test]
     fn actions_follow_the_finding() {
-        let labels =
-            |f: &Finding| -> Vec<String> { actions_for(f).into_iter().map(|(l, _)| l).collect() };
         assert_eq!(
-            labels(&finding("Redline", Some(42), 2)),
+            labels(&finding("Redline", Some(42), 2), false),
             ["Follow", "Inspect in Redline", "Show in Relay", "Copy Path"]
         );
         assert_eq!(
-            labels(&finding("Ignition", None, 1)),
+            labels(&finding("Ignition", None, 1), false),
             ["Show in Ignition", "Copy Path"]
         );
         assert_eq!(
-            actions_for(&finding("Redline", Some(42), 2))[1].1,
+            actions_for(&finding("Redline", Some(42), 2), false)[1].1,
             Action::Link(Link::Process(42))
         );
-        // Nothing here acts on a process: following and links only.
+        // Nothing here acts on a process: following and links only, Contain's included.
         for f in [
             finding("Relay", Some(7), 3),
             finding("Ignition", Some(8), 2),
         ] {
-            for (_, a) in actions_for(&f) {
+            for (_, a) in actions_for(&f, true) {
                 assert!(matches!(
                     a,
-                    Action::Follow(..) | Action::Link(_) | Action::CopyPath(_)
+                    Action::Follow(..) | Action::Link(_) | Action::Contain(_) | Action::CopyPath(_)
                 ));
             }
         }
+    }
+
+    #[test]
+    fn contain_only_in_patina() {
+        let f = finding("Redline", Some(42), 2);
+        assert_eq!(
+            labels(&f, true).last().map(String::as_str),
+            Some("Contain…")
+        );
+        assert!(!labels(&f, false).iter().any(|l| l.starts_with("Contain")));
+        assert!(
+            !labels(&finding("Ignition", None, 1), false)
+                .iter()
+                .any(|l| l.starts_with("Contain"))
+        );
+    }
+
+    #[test]
+    fn contain_gets_every_target_of_the_finding() {
+        // A process in an odd place: the process and its program.
+        assert_eq!(
+            contain_links(&finding("Redline", Some(42), 2)),
+            [
+                Link::ContainProcess(42),
+                Link::ContainFile("/Users/me/.updater/agent".into())
+            ]
+        );
+        // An unsigned startup item that is not running: its program.
+        let item = Finding {
+            rule: Rule::UnsignedStartup,
+            subject: "com.update.agent".into(),
+            ..finding("Ignition", None, 2)
+        };
+        assert_eq!(
+            contain_links(&item),
+            [Link::ContainFile("/Users/me/.updater/agent".into())]
+        );
+        // A listener that also talks out: the process, its program, and the one remote address
+        // that is not this Mac or no address at all.
+        let conn = Finding {
+            rule: Rule::ListensEverywhere,
+            path: Some("/private/tmp/x".into()),
+            remotes: [
+                "192.0.2.10",
+                "127.0.0.1",
+                "::1",
+                "0.0.0.0",
+                "::",
+                "::ffff:127.0.0.1",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..finding("Relay", Some(7), 3)
+        };
+        assert_eq!(
+            contain_links(&conn),
+            [
+                Link::ContainProcess(7),
+                Link::ContainFile("/private/tmp/x".into()),
+                Link::ContainAddress("192.0.2.10".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn contain_is_greyed_out_with_nothing_to_hand_over() {
+        let loopback = Finding {
+            path: None,
+            remotes: vec!["127.0.0.1".into(), "::1".into()],
+            ..finding("Relay", None, 1)
+        };
+        assert!(contain_links(&loopback).is_empty());
+        let gone = Finding {
+            rule: Rule::MissingProgram,
+            ..finding("Ignition", None, 1)
+        };
+        assert!(contain_links(&gone).is_empty());
+
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Arc::new(crate::source::Commands), true);
+        app.found = vec![loopback];
+        app.looked_at = Some(Instant::now());
+        app.selected = Some(0);
+        let m = app.menus();
+        let contain = m[2].items.iter().find_map(|i| match i {
+            MenuItem::Action {
+                id, label, enabled, ..
+            } if label == "Contain…" => Some((id.clone(), *enabled)),
+            _ => None,
+        });
+        let (id, enabled) = contain.expect("Contain… in the Finding menu");
+        assert!(!enabled);
+        app.menu_action(&ctx, &id);
+        assert!(app.take_links().is_empty());
+    }
+
+    #[test]
+    fn contain_raises_every_link_at_once() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Arc::new(crate::source::Commands), true);
+        app.found = vec![Finding {
+            remotes: vec!["192.0.2.10".into()],
+            ..finding("Redline", Some(42), 2)
+        }];
+        app.looked_at = Some(Instant::now());
+        app.selected = Some(0);
+        let last = actions_for(&app.found[0], true).len() - 1;
+        app.menu_action(&ctx, &format!("finding.{last}"));
+        assert_eq!(
+            app.take_links(),
+            [
+                Link::ContainProcess(42),
+                Link::ContainFile("/Users/me/.updater/agent".into()),
+                Link::ContainAddress("192.0.2.10".into())
+            ]
+        );
     }
 
     #[test]
