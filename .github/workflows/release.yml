@@ -1,0 +1,108 @@
+name: Release
+
+# Publishes scout-cli for Linux (x86-64 and arm64) for a tag like v0.1.0, with SHA256SUMS. The tag must
+# match the version in Cargo.toml. A tag with a hyphen (v0.1.0-rc.1) makes a pre-release. On a Mac,
+# Scout comes inside Patina.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  create:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag names the version in Cargo.toml
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [ "${GITHUB_REF_NAME#v}" = "$version" ] || {
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml."
+            exit 1
+          }
+      - name: Draft release
+        run: |
+          set -euo pipefail
+          existing="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [ "$existing" = true ]; then
+            echo "Resuming the draft release for $GITHUB_REF_NAME"
+            exit 0
+          elif [ -n "$existing" ]; then
+            echo "::error::Release $GITHUB_REF_NAME is already published; refusing to overwrite its files."
+            exit 1
+          fi
+          pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          notes="scout-cli for Linux servers. On a Mac, Scout is part of Patina."
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes --notes "$notes" --draft $pre
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # scout-cli for Linux servers, x86-64 and arm64: the core without the window.
+  cli-linux:
+    needs: create
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked --bin scout-cli
+      - name: Archive
+        run: |
+          set -euo pipefail
+          tar -czf "scout-cli-${GITHUB_REF_NAME#v}-linux-${{ matrix.arch }}.tar.gz" -C target/release scout-cli
+      - name: Upload
+        run: |
+          set -euo pipefail
+          [ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ] || {
+            echo "::error::Release $GITHUB_REF_NAME is no longer a draft; refusing to change its files."
+            exit 1
+          }
+          gh release upload "$GITHUB_REF_NAME" scout-cli-*.tar.gz --repo "$GITHUB_REPOSITORY" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  publish:
+    needs: cli-linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: SHA256SUMS for every release file
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern 'scout-*' --dir assets
+          cd assets && sha256sum scout-* > SHA256SUMS && cat SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+        env:
+          GH_TOKEN: ${{ github.token }}

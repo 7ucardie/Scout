@@ -55,6 +55,11 @@ scout-cli --follow 4821 --seconds 60 --json   # JSON lines
 `scout-cli` asks `ignition-cli`, `redline-cli` and `relay-cli`, next to it or on the PATH. An app it cannot
 ask is named, and the result says it is not the whole picture.
 
+On a Linux server, Scout reads the same three command lines, which now build there too. Each release
+has `scout-cli-<version>-linux-amd64.tar.gz` and `-arm64.tar.gz`, listed in `SHA256SUMS`; put it
+next to `redline-cli`, `ignition-cli` and `relay-cli` from their releases. Or build all four with
+`cargo install --git https://github.com/7ucardie/<App> --bin <app>-cli`.
+
 ## Rules
 
 - **Scout only reads.** It never stops, pauses, disables or blocks anything. Acting on what it finds is for
