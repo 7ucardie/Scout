@@ -90,6 +90,16 @@ src/gui.rs        the window: `App::embedded` for Patina, `run` on its own (src/
 src/menu.rs       the menus as data, the same types as the other apps' src/menu.rs
 ```
 
+## From crates.io
+
+Published as `patina-scout` when a release is made:
+
+```sh
+cargo install patina-scout
+```
+
+It installs `scout` and `scout-cli`; the library is still called `scout` in Rust code.
+
 ## Support
 
 Free and MIT-licensed. If it saves you time, you can
