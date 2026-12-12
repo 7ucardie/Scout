@@ -68,6 +68,8 @@ next to `redline-cli`, `ignition-cli` and `relay-cli` from their releases. Or bu
 - Nothing leaves the Mac. No lookup online.
 - Never a process's command line or environment.
 
+**Flows:** [docs/FLOWS.md](docs/FLOWS.md) walks through looking, a finding, and Scout on a server.
+
 ## Build and run
 
 ```sh
@@ -76,7 +78,8 @@ cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo
 ```
 
 Scout's library knows none of the other apps' code: it reads their JSON through `source::Source`. So it
-builds and is tested on macOS and Linux alike; on Linux only Redline's command line exists.
+builds and is tested on macOS and Linux alike; on Linux, `redline-cli`, `ignition-cli` and `relay-cli`
+all build too, so Scout sees the whole picture on a server.
 
 ## Layout
 
