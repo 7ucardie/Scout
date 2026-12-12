@@ -14,6 +14,9 @@ name = "scout-cli"
 path = "src/bin/scout-cli.rs"
 
 [dependencies]
+# The same eframe as Patina and its apps: two versions of egui cannot share a window.
+eframe = "0.38.0"
+egui_extras = { version = "0.38.0", default-features = false }
 # The other apps answer in JSON; Scout reads it and knows none of their code.
 serde_json = "1"
 

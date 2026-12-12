@@ -3,7 +3,7 @@
 <h1 align="center">Scout</h1>
 
 What stands out on your Mac, across the other apps of the [Patina](https://github.com/7ucardie/Patina)
-suite, and **Follow** for a process you do not trust. Rust, macOS.
+suite, and **Follow** for a process you do not trust. Rust and egui, macOS.
 
 Scout reads what [Ignition](https://github.com/7ucardie/Ignition) (startup items),
 [Redline](https://github.com/7ucardie/Redline) (processes) and [Relay](https://github.com/7ucardie/Relay)
@@ -29,6 +29,18 @@ Each finding says why it stands out and which app shows it in full.
 Pick a process and Scout watches it, every two seconds, and says what is new: connections and listening
 ports, child processes, files it opens, and startup items that appear (every fifteen seconds). Metadata
 only, as Redline and Ignition see it: never the contents of traffic or files.
+
+## The window
+
+`scout` opens the findings as a table, the most standing out first, with a search and **Only unusual**.
+Select one and the inspector shows why it stands out, its process and path, and what you can do: **Follow**,
+**Inspect in Redline**, **Show in Ignition**, **Show in Relay**, **Copy Path** (the Finding menu offers the
+same). **Look Again** (⌘R) asks the apps again; the status line names any app that could not be asked.
+Following opens a panel below with what is new, newest last, and **Stop**. Following goes on while another
+section of Patina is on screen: you asked for it.
+
+In Patina, Scout is a section like the others, and its links open the other apps on what you were looking
+at. On its own, it asks the apps' command lines and shows a link as the command to run.
 
 ## Command line
 
@@ -69,6 +81,8 @@ src/source.rs     where the facts come from: `Source`, and `Commands`, the apps'
 src/findings.rs   the rules: plain functions over the apps' JSON
 src/follow.rs     Follow: a snapshot of one process, and what is new between two
 src/cli.rs        `scout-cli` (src/bin/scout-cli.rs)
+src/gui.rs        the window: `App::embedded` for Patina, `run` on its own (src/main.rs)
+src/menu.rs       the menus as data, the same types as the other apps' src/menu.rs
 ```
 
 ## Support

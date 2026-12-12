@@ -245,7 +245,10 @@ pub fn follow_loop(
         return Err(format!("no process {pid}"));
     }
     if !o.json {
-        say(out, follow::summary(&name, pid, &last))?;
+        say(
+            out,
+            format!("{} Ctrl-C stops.", follow::summary(&name, pid, &last)),
+        )?;
     }
     let started = Instant::now();
     let mut startup = source.startup().ok();

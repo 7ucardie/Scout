@@ -1,0 +1,739 @@
+//! Scout's window, on its own or as a section of Patina: the findings, the inspector of the selected
+//! one, and Follow. Every question to the other apps runs on a thread of its own, so the window never
+//! waits; and nothing here acts on what it shows: a link hands the finding to the app that can.
+
+use crate::findings::{self, Facts, Finding, level_word};
+use crate::follow::{self, Event};
+use crate::menu::{Menu, MenuItem};
+use crate::source::Source;
+use eframe::egui;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+const LOOK_KEY: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::R);
+
+/// A request for another app of the suite. Embedded, Patina answers it; on its own, Scout has no
+/// sibling to open, and shows the link as text to copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// One process (Redline).
+    Process(i32),
+    /// A search in Ignition, for a startup item.
+    Startup(String),
+    /// A search in Relay, for a process's connections.
+    Network(String),
+}
+
+enum Msg {
+    Found {
+        found: Vec<Finding>,
+        missing: Vec<String>,
+    },
+    Following(String),
+    Events(Vec<(i64, Event)>),
+}
+
+/// One thing the user can do with a finding: the inspector's buttons and the Finding menu are
+/// built from the same list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Follow(i32, String),
+    Link(Link),
+    CopyPath(String),
+}
+
+/// The actions a finding offers, in the order shown. Plain, so it is tested.
+pub fn actions_for(f: &Finding) -> Vec<(String, Action)> {
+    let mut out = Vec::new();
+    if let Some(pid) = f.pid {
+        out.push(("Follow".to_string(), Action::Follow(pid, f.subject.clone())));
+        out.push((
+            "Inspect in Redline".to_string(),
+            Action::Link(Link::Process(pid)),
+        ));
+    }
+    if f.app == "Ignition" {
+        out.push((
+            "Show in Ignition".to_string(),
+            Action::Link(Link::Startup(f.subject.clone())),
+        ));
+    }
+    if f.app == "Relay" || f.pid.is_some() {
+        out.push((
+            "Show in Relay".to_string(),
+            Action::Link(Link::Network(f.subject.clone())),
+        ));
+    }
+    if let Some(path) = &f.path {
+        out.push(("Copy Path".to_string(), Action::CopyPath(path.clone())));
+    }
+    out
+}
+
+/// The findings the table shows: filtered by the search and the Only Unusual switch.
+pub fn visible<'a>(found: &'a [Finding], query: &str, only_unusual: bool) -> Vec<&'a Finding> {
+    let q = query.trim().to_lowercase();
+    found
+        .iter()
+        .filter(|f| !only_unusual || f.weight >= 2)
+        .filter(|f| {
+            q.is_empty()
+                || f.subject.to_lowercase().contains(&q)
+                || f.why.to_lowercase().contains(&q)
+                || f.path.as_deref().unwrap_or("").to_lowercase().contains(&q)
+        })
+        .collect()
+}
+
+struct Following {
+    pid: i32,
+    name: String,
+    summary: String,
+    events: Vec<(i64, Event)>,
+    stop: Arc<AtomicBool>,
+}
+
+pub struct App {
+    source: Arc<dyn Source + Send + Sync>,
+    embedded: bool,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    found: Vec<Finding>,
+    missing: Vec<String>,
+    looking: bool,
+    looked_at: Option<Instant>,
+    selected: Option<usize>,
+    query: String,
+    only_unusual: bool,
+    following: Option<Following>,
+    links: Vec<Link>,
+    /// On its own, the last link asked for: there is no sibling app to open.
+    note: Option<String>,
+    wake: egui::Context,
+}
+
+impl App {
+    /// For use inside another window (the Patina suite), with the source it hands over: links go to
+    /// the host through `take_links`.
+    pub fn embedded(ctx: &egui::Context, source: Arc<dyn Source + Send + Sync>) -> Self {
+        Self::new(ctx, source, true)
+    }
+
+    pub fn new(ctx: &egui::Context, source: Arc<dyn Source + Send + Sync>, embedded: bool) -> Self {
+        let (tx, rx) = channel();
+        App {
+            source,
+            embedded,
+            tx,
+            rx,
+            found: Vec::new(),
+            missing: Vec::new(),
+            looking: false,
+            looked_at: None,
+            selected: None,
+            query: String::new(),
+            only_unusual: false,
+            following: None,
+            links: Vec::new(),
+            note: None,
+            wake: ctx.clone(),
+        }
+    }
+
+    /// The requests for other apps raised since the last call.
+    pub fn take_links(&mut self) -> Vec<Link> {
+        std::mem::take(&mut self.links)
+    }
+
+    /// Search the findings for this text.
+    pub fn show_search(&mut self, text: &str) {
+        self.query = text.to_string();
+    }
+
+    /// Ask the apps again, on a thread of its own.
+    pub fn look(&mut self) {
+        if self.looking {
+            return;
+        }
+        self.looking = true;
+        let (source, tx, wake) = (self.source.clone(), self.tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let mut missing = Vec::new();
+            let mut ask =
+                |r: Result<serde_json::Value, String>| r.map_err(|e| missing.push(e)).ok();
+            let facts = Facts {
+                startup: ask(source.startup()),
+                processes: ask(source.processes()),
+                connections: ask(source.connections()),
+                home: std::env::var("HOME").ok(),
+            };
+            let me = std::process::id() as i32;
+            let mut found = findings::find(&facts);
+            found.retain(|f| f.pid != Some(me));
+            let _ = tx.send(Msg::Found { found, missing });
+            wake.request_repaint();
+        });
+    }
+
+    /// Start following a process: a thread looks every two seconds and sends what is new.
+    pub fn follow(&mut self, pid: i32, name: &str) {
+        self.stop_following();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.following = Some(Following {
+            pid,
+            name: name.to_string(),
+            summary: "Looking…".into(),
+            events: Vec::new(),
+            stop: stop.clone(),
+        });
+        let (source, tx, wake) = (self.source.clone(), self.tx.clone(), self.wake.clone());
+        let name = name.to_string();
+        std::thread::spawn(move || {
+            let look = || {
+                follow::snapshot(
+                    pid,
+                    source.process(pid).ok().as_ref(),
+                    source.processes().ok().as_ref(),
+                )
+            };
+            let mut last = look();
+            let _ = tx.send(Msg::Following(follow::summary(&name, pid, &last)));
+            wake.request_repaint();
+            if !last.alive {
+                return;
+            }
+            let mut startup = source.startup().ok();
+            let mut startup_at = Instant::now();
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(2));
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let now = look();
+                let mut events = follow::diff(&last, &now);
+                if startup_at.elapsed() >= Duration::from_secs(15) {
+                    let fresh = source.startup().ok();
+                    events.extend(follow::new_startup_items(startup.as_ref(), fresh.as_ref()));
+                    if fresh.is_some() {
+                        startup = fresh;
+                    }
+                    startup_at = Instant::now();
+                }
+                let gone = events.contains(&Event::Gone);
+                if !events.is_empty() {
+                    let at = unix_now();
+                    let _ = tx.send(Msg::Events(events.into_iter().map(|e| (at, e)).collect()));
+                    wake.request_repaint();
+                }
+                if gone {
+                    return;
+                }
+                last = now;
+            }
+        });
+    }
+
+    pub fn stop_following(&mut self) {
+        if let Some(f) = self.following.take() {
+            f.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn poll(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Found { found, missing } => {
+                    self.found = found;
+                    self.missing = missing;
+                    self.looking = false;
+                    self.looked_at = Some(Instant::now());
+                    self.selected = None;
+                }
+                Msg::Following(summary) => {
+                    if let Some(f) = &mut self.following {
+                        f.summary = summary;
+                    }
+                }
+                Msg::Events(events) => {
+                    if let Some(f) = &mut self.following {
+                        f.events.extend(events);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Background work for every frame: the first look happens when the section is first shown.
+    /// Follow keeps watching while another section is on screen: the user asked for it.
+    pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
+        self.poll();
+        if active {
+            if self.looked_at.is_none() && !self.looking {
+                self.look();
+            }
+            if ctx.input_mut(|i| i.consume_shortcut(&LOOK_KEY)) {
+                self.look();
+            }
+        }
+    }
+
+    fn selected(&self) -> Option<&Finding> {
+        let shown = visible(&self.found, &self.query, self.only_unusual);
+        self.selected.and_then(|i| shown.get(i).copied())
+    }
+
+    /// The menus for the state the app is in now; Patina shows them while Scout is on screen.
+    pub fn menus(&self) -> Vec<Menu> {
+        let item = MenuItem::action;
+        let mut finding = Vec::new();
+        match self.selected() {
+            Some(f) => {
+                for (i, (label, _)) in actions_for(f).into_iter().enumerate() {
+                    finding.push(item(&format!("finding.{i}"), &label));
+                }
+            }
+            None => finding.push(item("finding.none", "Select a Finding").enabled(false)),
+        }
+        finding.push(MenuItem::Separator);
+        finding.push(item("follow.stop", "Stop Following").enabled(self.following.is_some()));
+        vec![
+            Menu {
+                title: "File".into(),
+                items: vec![
+                    item("file.look", "Look Again")
+                        .shortcut(LOOK_KEY)
+                        .enabled(!self.looking),
+                ],
+            },
+            Menu {
+                title: "View".into(),
+                items: vec![item("view.unusual", "Only Unusual").checked(self.only_unusual)],
+            },
+            Menu {
+                title: "Finding".into(),
+                items: finding,
+            },
+        ]
+    }
+
+    pub fn menu_action(&mut self, ctx: &egui::Context, id: &str) {
+        match id {
+            "file.look" => self.look(),
+            "view.unusual" => {
+                self.only_unusual = !self.only_unusual;
+                self.selected = None;
+            }
+            "follow.stop" => self.stop_following(),
+            _ => {
+                if let Some(i) = id
+                    .strip_prefix("finding.")
+                    .and_then(|i| i.parse::<usize>().ok())
+                    && let Some(action) = self
+                        .selected()
+                        .and_then(|f| actions_for(f).into_iter().nth(i))
+                        .map(|(_, a)| a)
+                {
+                    self.apply(ctx, action);
+                }
+            }
+        }
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::Follow(pid, name) => self.follow(pid, &name),
+            Action::CopyPath(path) => ctx.copy_text(path),
+            Action::Link(link) => {
+                if self.embedded {
+                    self.links.push(link);
+                } else {
+                    self.note = Some(match link {
+                        Link::Process(pid) => format!("In Redline: redline {pid}"),
+                        Link::Startup(name) => format!("In Ignition: ignition \"{name}\""),
+                        Link::Network(name) => format!("In Relay: search for \"{name}\""),
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut todo: Option<Action> = None;
+        self.top_bar(ui);
+        self.status_bar(ui);
+        if self.following.is_some() {
+            self.follow_panel(ui);
+        }
+        self.inspector(ui, &mut todo);
+        egui::CentralPanel::default().show(ui, |ui| self.table(ui));
+        if let Some(a) = todo {
+            self.apply(&ctx, a);
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("scout-top").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("Search findings")
+                        .desired_width(240.0),
+                );
+                if ui
+                    .checkbox(&mut self.only_unusual, "Only unusual")
+                    .changed()
+                {
+                    self.selected = None;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!self.looking, egui::Button::new("Look Again"))
+                        .on_hover_text("Ask Ignition, Redline and Relay again (⌘R)")
+                        .clicked()
+                    {
+                        self.look();
+                    }
+                    if self.looking {
+                        ui.spinner();
+                    }
+                });
+            });
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("scout-status").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let shown = visible(&self.found, &self.query, self.only_unusual).len();
+                match self.looked_at {
+                    None => {
+                        ui.weak("Asking the apps…");
+                    }
+                    Some(t) => {
+                        ui.weak(format!(
+                            "{shown} of {} findings · looked {} ago · a tool to look with, not an antivirus",
+                            self.found.len(),
+                            ago(t.elapsed())
+                        ));
+                    }
+                }
+                if !self.missing.is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Not the whole picture: {}",
+                            self.missing.join("; ")
+                        ))
+                        .color(ui.visuals().warn_fg_color),
+                    );
+                }
+                if let Some(note) = &self.note {
+                    ui.weak(note);
+                }
+            });
+        });
+    }
+
+    fn follow_panel(&mut self, ui: &mut egui::Ui) {
+        let mut stop = false;
+        egui::Panel::bottom("scout-follow")
+            .resizable(true)
+            .default_size(180.0)
+            .show(ui, |ui| {
+                let Some(f) = &self.following else {
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    ui.strong(format!("Following {} (pid {})", f.name, f.pid));
+                    if ui.button("Stop").clicked() {
+                        stop = true;
+                    }
+                });
+                ui.weak(&f.summary);
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if f.events.is_empty() {
+                            ui.weak("Nothing new yet.");
+                        }
+                        for (at, e) in &f.events {
+                            ui.horizontal(|ui| {
+                                ui.monospace(clock(*at));
+                                ui.label(e.text());
+                            });
+                        }
+                    });
+            });
+        if stop {
+            self.stop_following();
+        }
+    }
+
+    fn inspector(&mut self, ui: &mut egui::Ui, todo: &mut Option<Action>) {
+        let Some(f) = self.selected().cloned() else {
+            return;
+        };
+        egui::Panel::right("scout-inspector")
+            .resizable(true)
+            .min_size(260.0)
+            .default_size(320.0)
+            .show(ui, |ui| {
+                ui.heading(&f.subject);
+                ui.label(level(ui, f.weight));
+                ui.add_space(4.0);
+                ui.label(&f.why);
+                ui.add_space(6.0);
+                egui::Grid::new("scout-facts")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        if let Some(pid) = f.pid {
+                            ui.weak("Process");
+                            ui.label(pid.to_string());
+                            ui.end_row();
+                        }
+                        if let Some(path) = &f.path {
+                            ui.weak("Path");
+                            ui.add(egui::Label::new(path).wrap());
+                            ui.end_row();
+                        }
+                        ui.weak("Shown in");
+                        ui.label(f.app);
+                        ui.end_row();
+                    });
+                ui.add_space(8.0);
+                for (label, action) in actions_for(&f) {
+                    if ui.button(label).clicked() {
+                        *todo = Some(action);
+                    }
+                }
+            });
+    }
+
+    fn table(&mut self, ui: &mut egui::Ui) {
+        let shown: Vec<Finding> = visible(&self.found, &self.query, self.only_unusual)
+            .into_iter()
+            .cloned()
+            .collect();
+        if shown.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.weak(if self.looked_at.is_none() {
+                    "Asking Ignition, Redline and Relay…"
+                } else {
+                    "Nothing stands out."
+                });
+            });
+            return;
+        }
+        use egui_extras::{Column, TableBuilder};
+        // A click anywhere on a row selects it; selectable text would take the click instead.
+        ui.style_mut().interaction.selectable_labels = false;
+        let mut clicked = None;
+        TableBuilder::new(ui)
+            .striped(true)
+            .sense(egui::Sense::click())
+            .column(Column::auto().at_least(110.0))
+            .column(Column::auto().at_least(170.0).clip(true))
+            .column(Column::remainder().clip(true))
+            .column(Column::auto().at_least(70.0))
+            .header(22.0, |mut h| {
+                for title in ["Level", "What", "Why", "See in"] {
+                    h.col(|ui| {
+                        ui.strong(title);
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(24.0, shown.len(), |mut row| {
+                    let i = row.index();
+                    let f = &shown[i];
+                    row.set_selected(self.selected == Some(i));
+                    row.col(|ui| {
+                        ui.label(level(ui, f.weight));
+                    });
+                    row.col(|ui| {
+                        ui.label(match f.pid {
+                            Some(pid) => format!("{} ({pid})", f.subject),
+                            None => f.subject.clone(),
+                        });
+                    });
+                    row.col(|ui| {
+                        ui.add(egui::Label::new(&f.why).truncate());
+                    });
+                    row.col(|ui| {
+                        ui.weak(f.app);
+                    });
+                    if row.response().clicked() {
+                        clicked = Some(i);
+                    }
+                });
+            });
+        if let Some(i) = clicked {
+            self.selected = if self.selected == Some(i) {
+                None
+            } else {
+                Some(i)
+            };
+        }
+    }
+}
+
+fn level(ui: &egui::Ui, weight: u8) -> egui::RichText {
+    let color = match weight {
+        3.. => ui.visuals().error_fg_color,
+        2 => ui.visuals().warn_fg_color,
+        _ => ui.visuals().weak_text_color(),
+    };
+    egui::RichText::new(format!("● {}", level_word(weight))).color(color)
+}
+
+fn ago(d: Duration) -> String {
+    match d.as_secs() {
+        0..60 => format!("{} s", d.as_secs()),
+        60..3600 => format!("{} min", d.as_secs() / 60),
+        s => format!("{} h", s / 3600),
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// "14:03:22", in UTC like the command line's JSON times.
+fn clock(secs: i64) -> String {
+    let s = secs.rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60)
+}
+
+/// Scout on its own, asking the apps' command lines.
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Scout")
+            .with_inner_size([1200.0, 760.0])
+            .with_min_inner_size([760.0, 420.0])
+            .with_app_id("scout")
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/scout.png"))
+                    .expect("bundled icon is a valid png"),
+            ),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Scout",
+        opts,
+        Box::new(|cc| {
+            let app = App::new(&cc.egui_ctx, Arc::new(crate::source::Commands), false);
+            Ok(Box::new(Window(app)))
+        }),
+    )?;
+    Ok(())
+}
+
+/// The app as the only thing in its own window.
+struct Window(App);
+
+impl eframe::App for Window {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.0.logic(ctx, true);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.0.ui(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::findings::Rule;
+    use crate::menu::ids;
+
+    fn finding(app: &'static str, pid: Option<i32>, weight: u8) -> Finding {
+        Finding {
+            rule: Rule::OddPlace,
+            weight,
+            subject: "agent".into(),
+            pid,
+            path: Some("/Users/me/.updater/agent".into()),
+            why: "Runs from a hidden folder (.updater)".into(),
+            app,
+        }
+    }
+
+    #[test]
+    fn actions_follow_the_finding() {
+        let labels =
+            |f: &Finding| -> Vec<String> { actions_for(f).into_iter().map(|(l, _)| l).collect() };
+        assert_eq!(
+            labels(&finding("Redline", Some(42), 2)),
+            ["Follow", "Inspect in Redline", "Show in Relay", "Copy Path"]
+        );
+        assert_eq!(
+            labels(&finding("Ignition", None, 1)),
+            ["Show in Ignition", "Copy Path"]
+        );
+        assert_eq!(
+            actions_for(&finding("Redline", Some(42), 2))[1].1,
+            Action::Link(Link::Process(42))
+        );
+        // Nothing here acts on a process: following and links only.
+        for f in [
+            finding("Relay", Some(7), 3),
+            finding("Ignition", Some(8), 2),
+        ] {
+            for (_, a) in actions_for(&f) {
+                assert!(matches!(
+                    a,
+                    Action::Follow(..) | Action::Link(_) | Action::CopyPath(_)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn the_table_filters() {
+        let found = vec![finding("Redline", Some(1), 3), finding("Ignition", None, 1)];
+        assert_eq!(visible(&found, "", false).len(), 2);
+        assert_eq!(visible(&found, "", true).len(), 1);
+        assert_eq!(visible(&found, "UPDATER", false).len(), 2);
+        assert!(visible(&found, "nothing like it", false).is_empty());
+    }
+
+    #[test]
+    fn menus_offer_the_selected_findings_actions() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Arc::new(crate::source::Commands), true);
+        let m = app.menus();
+        assert_eq!(
+            ids(&m),
+            ["file.look", "view.unusual", "finding.none", "follow.stop"]
+        );
+        app.found = vec![finding("Redline", Some(42), 2)];
+        app.looked_at = Some(Instant::now());
+        app.selected = Some(0);
+        let m = app.menus();
+        assert!(ids(&m).contains(&"finding.1"));
+        app.menu_action(&ctx, "finding.1");
+        assert_eq!(app.take_links(), [Link::Process(42)]);
+        app.menu_action(&ctx, "view.unusual");
+        assert!(app.only_unusual && app.selected.is_none());
+    }
+
+    #[test]
+    fn on_its_own_a_link_is_shown_not_raised() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Arc::new(crate::source::Commands), false);
+        app.apply(&ctx, Action::Link(Link::Startup("com.x".into())));
+        assert!(app.take_links().is_empty());
+        assert_eq!(app.note.as_deref(), Some("In Ignition: ignition \"com.x\""));
+        assert_eq!(clock(3661), "01:01:01");
+        assert_eq!(ago(Duration::from_secs(125)), "2 min");
+    }
+}
