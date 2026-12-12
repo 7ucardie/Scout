@@ -1,5 +1,5 @@
 [package]
-name = "scout"
+name = "patina-scout"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
@@ -8,6 +8,14 @@ license = "MIT"
 keywords = ["macos", "security", "threat-hunting", "launch-agents", "network-monitor"]
 categories = ["command-line-utilities", "os::macos-apis"]
 repository = "https://github.com/7ucardie/Scout"
+
+# The crate is patina-scout on crates.io; the library and the program keep their names.
+[lib]
+name = "scout"
+
+[[bin]]
+name = "scout"
+path = "src/main.rs"
 
 [[bin]]
 name = "scout-cli"
