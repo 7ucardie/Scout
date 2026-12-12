@@ -1,0 +1,77 @@
+<p align="center"><img src="assets/scout.png" width="128" alt="Scout logo"></p>
+
+<h1 align="center">Scout</h1>
+
+What stands out on your Mac, across the other apps of the [Patina](https://github.com/7ucardie/Patina)
+suite, and **Follow** for a process you do not trust. Rust, macOS.
+
+Scout reads what [Ignition](https://github.com/7ucardie/Ignition) (startup items),
+[Redline](https://github.com/7ucardie/Redline) (processes) and [Relay](https://github.com/7ucardie/Relay)
+(connections) already know, and links them: an unsigned launch agent → the process it runs → the hosts it
+talks to. It is a tool to look with, not an antivirus: it promises no protection, it shows what stands out
+and why.
+
+## What it finds
+
+| Finding | Level | From |
+| --- | --- | --- |
+| A startup item no identified developer signed | unusual; stands out when it runs and talks to the internet | Ignition, linked to Redline and Relay |
+| A startup item signed ad hoc, or that starts a script | worth a look | Ignition |
+| A startup item whose program is gone | worth a look | Ignition |
+| A process running from a temporary folder or Downloads | unusual; stands out when it talks to the internet | Redline, linked to Relay |
+| A process running from a hidden folder that is not a usual tool manager (`.cargo`, `.nvm`, `.local`…) | worth a look | Redline |
+| A process outside the system and Applications listening on every interface | worth a look; stands out from a temporary or hidden place | Relay |
+
+Each finding says why it stands out and which app shows it in full.
+
+## Follow
+
+Pick a process and Scout watches it, every two seconds, and says what is new: connections and listening
+ports, child processes, files it opens, and startup items that appear (every fifteen seconds). Metadata
+only, as Redline and Ignition see it: never the contents of traffic or files.
+
+## Command line
+
+```sh
+scout-cli                          # what stands out
+scout-cli --unusual                # only what is unusual or stands out
+scout-cli --json
+scout-cli --follow 4821            # watch one process until it ends or Ctrl-C
+scout-cli --follow 4821 --seconds 60 --json   # JSON lines
+```
+
+`scout-cli` asks `ignition-cli`, `redline-cli` and `relay-cli`, next to it or on the PATH. An app it cannot
+ask is named, and the result says it is not the whole picture.
+
+## Rules
+
+- **Scout only reads.** It never stops, pauses, disables or blocks anything. Acting on what it finds is for
+  the apps that already can, behind their dialogs (Redline's Quit, Ignition's Disable), and later for a
+  separate, optional app ([Patina#8](https://github.com/7ucardie/Patina/issues/8)).
+- Nothing leaves the Mac. No lookup online.
+- Never a process's command line or environment.
+
+## Build and run
+
+```sh
+cargo run --release --bin scout-cli
+cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+```
+
+Scout's library knows none of the other apps' code: it reads their JSON through `source::Source`. So it
+builds and is tested on macOS and Linux alike; on Linux only Redline's command line exists.
+
+## Layout
+
+```
+src/lib.rs        the library
+src/source.rs     where the facts come from: `Source`, and `Commands`, the apps' command lines
+src/findings.rs   the rules: plain functions over the apps' JSON
+src/follow.rs     Follow: a snapshot of one process, and what is new between two
+src/cli.rs        `scout-cli` (src/bin/scout-cli.rs)
+```
+
+## Support
+
+Free and MIT-licensed. If it saves you time, you can
+[sponsor the work on GitHub](https://github.com/sponsors/evandervecht?metadata_project=scout).

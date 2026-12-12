@@ -1,0 +1,23 @@
+[package]
+name = "scout"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Threat hunting for your Mac: what stands out across processes, startup items and connections, and Follow for what you do not trust"
+license = "MIT"
+keywords = ["macos", "security", "threat-hunting", "launch-agents", "network-monitor"]
+categories = ["command-line-utilities", "os::macos-apis"]
+repository = "https://github.com/7ucardie/Scout"
+
+[[bin]]
+name = "scout-cli"
+path = "src/bin/scout-cli.rs"
+
+[dependencies]
+# The other apps answer in JSON; Scout reads it and knows none of their code.
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
