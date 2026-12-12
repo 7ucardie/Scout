@@ -51,6 +51,8 @@ pub struct Finding {
     pub why: String,
     /// The app that shows it in full: Ignition, Redline or Relay.
     pub app: &'static str,
+    /// The remote addresses its process talks to, as Relay lists them, in order of first sight.
+    pub remotes: Vec<String>,
 }
 
 /// The apps' answers, each None when that app could not be asked.
@@ -88,6 +90,20 @@ pub fn find(f: &Facts) -> Vec<Finding> {
         }
     }
     let talks = |pid: i64| public.get(&pid).map_or(0, Vec::len);
+    let mut remotes: HashMap<i64, Vec<String>> = HashMap::new();
+    for c in &conns {
+        if let (Some(pid), Some(addr)) = (
+            c.get("pid").and_then(Value::as_i64),
+            c.get("remote_address").and_then(Value::as_str),
+        ) && !addr.is_empty()
+        {
+            let seen = remotes.entry(pid).or_default();
+            if !seen.iter().any(|a| a == addr) {
+                seen.push(addr.to_string());
+            }
+        }
+    }
+    let remotes_of = |pid: i64| remotes.get(&pid).cloned().unwrap_or_default();
     let running: HashMap<&str, i64> = procs
         .iter()
         .filter_map(|p| Some((p.get("path")?.as_str()?, p.get("pid")?.as_i64()?)))
@@ -122,6 +138,7 @@ pub fn find(f: &Facts) -> Vec<Finding> {
             path: program.map(str::to_string),
             why: format!("{why}{why_running}"),
             app: "Ignition",
+            remotes: pid.map(remotes_of).unwrap_or_default(),
         };
         match signed {
             // A missing program cannot be signed: that finding says enough.
@@ -174,6 +191,7 @@ pub fn find(f: &Facts) -> Vec<Finding> {
                 path: Some(path.to_string()),
                 why,
                 app: "Redline",
+                remotes: remotes_of(pid),
             });
         }
     }
@@ -212,6 +230,7 @@ pub fn find(f: &Facts) -> Vec<Finding> {
                 "Listens on port {port}{service} on every network interface: other machines on the network can connect"
             ),
             app: "Relay",
+            remotes: remotes_of(pid),
         });
     }
 
@@ -438,6 +457,23 @@ mod tests {
             !found
                 .iter()
                 .any(|f| f.rule == Rule::ListensEverywhere && f.subject == "Safari")
+        );
+    }
+
+    #[test]
+    fn a_finding_knows_the_addresses_its_process_talks_to() {
+        let found = find(&facts());
+        // Twice in Relay's list, once here.
+        assert_eq!(
+            by(&found, Rule::UnsignedStartup, "com.update.agent").remotes,
+            ["203.0.113.9"]
+        );
+        assert_eq!(by(&found, Rule::OddPlace, "agent").remotes, ["203.0.113.9"]);
+        assert!(by(&found, Rule::OddPlace, "installer").remotes.is_empty());
+        assert!(
+            by(&found, Rule::ScriptStartup, "backup.sh")
+                .remotes
+                .is_empty()
         );
     }
 
