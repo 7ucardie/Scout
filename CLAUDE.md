@@ -1,8 +1,8 @@
 # Scout
 
 What stands out on a Mac across the Patina suite's apps, and Follow for one process: Rust (edition 2024),
-the same stack as [Redline](https://github.com/7ucardie/Redline). A library with `scout-cli`; a window and a
-Patina section come next.
+the same stack as [Redline](https://github.com/7ucardie/Redline). A library with a window (`scout`, and
+`App::embedded` for Patina) and `scout-cli`.
 
 ## Checks
 
@@ -16,7 +16,8 @@ cargo test --locked
 
 They run on macOS and Linux alike: Scout reads JSON, not the kernel. Keep rules and diffs in plain
 functions with a fixture test: `findings::find`, `odd_place`, `system_or_app`, `follow::snapshot`, `diff`,
-`new_startup_items`, `cli::parse`, `report`, `follow_loop` (with a fake `Source`). Fixtures use
+`new_startup_items`, `cli::parse`, `report`, `follow_loop` (with a fake `Source`), and for the window
+`actions_for`, `visible`, `menus` and `menu_action`. Fixtures use
 documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) and example.com/.net/.org, never real ones.
 
 ## Rules
@@ -31,4 +32,10 @@ documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) and example.com/.
 - Nothing leaves the Mac: no lookup online. Never a process's command line or environment: the source
   calls never pass `--args`.
 - Follow reads metadata only: sockets, children, open files, startup items. Never contents.
+- The window never waits: looking and following run on threads of their own and answer over a channel.
+  Embedded it never sets visuals; Patina owns the look. The inspector's buttons and the Finding menu are
+  built from `actions_for`, and an action is a line there; none acts on a process.
+- `App::embedded`, `logic`, `ui`, `menus`, `menu_action`, `take_links` and `show_search` are what Patina
+  builds against: change them together with Patina. src/menu.rs keeps the other apps' menu types field
+  for field.
 - Comment only the why. Update README.md when a finding, option or script changes.

@@ -278,7 +278,7 @@ pub fn summary(name: &str, pid: i32, s: &Snapshot) -> String {
         );
     }
     format!(
-        "Following {name} (pid {pid}): {} open files, {} sockets, {} children. New activity shows below; Ctrl-C stops.",
+        "Following {name} (pid {pid}): {} open files, {} sockets, {} children. New activity shows below.",
         s.files.len(),
         s.sockets.len(),
         s.children.len()
