@@ -101,6 +101,8 @@ src/gui.rs        the window: `App::embedded` for Patina, `run` on its own (src/
 src/menu.rs       the menus as data, the same types as the other apps' src/menu.rs
 ```
 
+A release can also be started from GitHub's Actions tab, on a phone too: Release › Run workflow, with the tag (it must match the version in Cargo.toml). The same run publishes `patina-scout` to crates.io when the repository has the `CARGO_REGISTRY_TOKEN` secret.
+
 ## From crates.io
 
 Published as `patina-scout` when a release is made:
