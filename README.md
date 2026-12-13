@@ -89,6 +89,13 @@ Scout's library knows none of the other apps' code: it reads their JSON through 
 builds and is tested on macOS and Linux alike; on Linux, `redline-cli`, `ignition-cli` and `relay-cli`
 all build too, so Scout sees the whole picture on a server.
 
+## Bills of materials
+
+Every CI run stores what the build is made of under its Artifacts (`bom`): an SBOM and a CBOM (the
+cryptography the crates and the system programs bring), CycloneDX 1.7, and the SBOM again in 1.6 for
+tools that read no newer. They come from Patina's action, `.github/actions/bom`, pinned to a commit;
+see [Patina's README](https://github.com/7ucardie/Patina#bills-of-materials). Releases attach them as `scout-<version>.sbom.cdx.json` and so on, listed in `SHA256SUMS`.
+
 ## Layout
 
 ```
