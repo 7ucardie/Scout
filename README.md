@@ -120,6 +120,8 @@ src/menu.rs       the menus as data, the same types as the other apps' src/menu.
 
 A release can also be started from GitHub's Actions tab, on a phone too: Release › Run workflow, with the tag (it must match the version in Cargo.toml). Publishing `patina-scout` to crates.io comes after, by hand, once the release has been tried: Publish › Run workflow publishes the commit of the release whose version is in Cargo.toml, and refuses when that release is not published yet. It needs the repository secret `CARGO_REGISTRY_TOKEN`.
 
+**Where a download comes from.** Every file of a release, `SHA256SUMS` included, has a build attestation from GitHub: proof that this repository's Release workflow made it from the tagged commit. Check one with `gh attestation verify <file> -R 7ucardie/Scout`. It does not replace Apple's signature: the app is signed ad hoc, and macOS asks once before it opens.
+
 ## From crates.io
 
 Published as `patina-scout` when a release is made:
