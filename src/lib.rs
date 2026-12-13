@@ -9,6 +9,8 @@ pub mod follow;
 mod gui;
 pub mod menu;
 pub mod source;
+/// The rest of the Patina suite, as the window on its own shows it; the same file in every app.
+pub mod suite;
 
 pub use gui::{App, Link, run};
 pub use menu::{Menu, MenuItem};

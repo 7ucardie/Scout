@@ -41,4 +41,6 @@ documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) and example.com/.
   Patina's src/parts.rs maps) and `show_search` are what Patina builds against: change them together
   with Patina. src/menu.rs keeps the other apps' menu types field
   for field.
+- src/suite.rs is the Patina suite as an app on its own shows it, the same file in every app: change
+  it in all of them at once. Its window and entry are only in the standalone window, never embedded.
 - Comment only the why. Update README.md when a finding, option or script changes.
