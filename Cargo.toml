@@ -1,6 +1,6 @@
 [package]
 name = "patina-scout"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Threat hunting for your Mac: what stands out across processes, startup items and connections, and Follow for what you do not trust"
