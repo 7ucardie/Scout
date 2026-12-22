@@ -802,6 +802,13 @@ mod tests {
             contain_links(&item),
             [Link::ContainFile("/Users/me/.updater/agent".into())]
         );
+        // A runtime's shell: the process, never the file, which is the system's own shell.
+        let shell = Finding {
+            rule: Rule::RuntimeShell,
+            path: Some("/bin/sh".into()),
+            ..finding("Redline", Some(43), 1)
+        };
+        assert_eq!(contain_links(&shell), [Link::ContainProcess(43)]);
         // A listener that also talks out: the process, its program, and the one remote address
         // that is not this Mac or no address at all.
         let conn = Finding {
