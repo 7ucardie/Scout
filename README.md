@@ -21,8 +21,20 @@ and why.
 | A process running from a temporary folder or Downloads | unusual; stands out when it talks to the internet | Redline, linked to Relay |
 | A process running from a hidden folder that is not a usual tool manager (`.cargo`, `.nvm`, `.local`…) | worth a look | Redline |
 | A process outside the system and Applications listening on every interface | worth a look; stands out from a temporary or hidden place | Relay |
+| A shell started by a language runtime (Node.js, Bun, Deno, Python) | worth a look; unusual when that runtime accepts connections; stands out when the shell itself talks to the internet | Redline, linked to Relay |
+| A program that runs or starts by itself and is on your list of SHA-256 hashes (`scout-cli --hashes FILE`) | stands out | Redline, Ignition |
 
 Each finding says why it stands out and which app shows it in full.
+
+**A runtime's shell** is what a server taken over through a flaw in its runtime looks like, and threat
+bulletins name it as the thing to watch. It is also what `npm run` and coding agents do all day, so on its
+own it is only worth a look.
+
+**A list of hashes** comes from a threat bulletin or a threat feed: any text file with SHA-256 hashes in
+it. Scout reads the files of the programs that run or start by themselves and compares, on this machine;
+nothing is sent. It does not scan the disk, and an attack script does not match when a runtime runs it: the
+program is then the runtime. No match means no match among those programs. Scanning a disk for malware is
+the work of XProtect, an EDR, ClamAV or YARA.
 
 ## Follow
 
@@ -55,6 +67,7 @@ On its own Scout leaves it out, since Contain takes no target from a command lin
 scout-cli                          # what stands out
 scout-cli --unusual                # only what is unusual or stands out
 scout-cli --json
+scout-cli --hashes bulletin.txt    # compare running and startup programs with SHA-256 hashes
 scout-cli --follow 4821            # watch one process until it ends or Ctrl-C
 scout-cli --follow 4821 --seconds 60 --json   # JSON lines
 ```

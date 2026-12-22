@@ -15,7 +15,8 @@ cargo test --locked
 ```
 
 They run on macOS and Linux alike: Scout reads JSON, not the kernel. Keep rules and diffs in plain
-functions with a fixture test: `findings::find`, `odd_place`, `system_or_app`, `follow::snapshot`, `diff`,
+functions with a fixture test: `findings::find`, `odd_place`, `system_or_app`, `runtime`, `hashes_in`,
+`known_hashes`, `follow::snapshot`, `diff`,
 `new_startup_items`, `cli::parse`, `report`, `follow_loop` (with a fake `Source`), and for the window
 `actions_for`, `contain_links`, `visible`, `menus` and `menu_action`. Fixtures use
 documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) and example.com/.net/.org, never real ones.
@@ -33,6 +34,10 @@ documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) and example.com/.
   not be asked is named, and the result says it is not the whole picture.
 - Nothing leaves the Mac: no lookup online. Never a process's command line or environment: the source
   calls never pass `--args`.
+- Only `scout-cli --hashes` opens other programs' files, to hash them here, and only those that run or start
+  by themselves: Scout is no disk scanner. It always says how many it compared and could not read. `output`,
+  which an AI tool reaches through Patina, refuses it: it names a file to read.
+- `RuntimeShell` never hands Contain its file: that is `/bin/sh`.
 - Follow reads metadata only: sockets, children, open files, startup items. Never contents.
 - The window never waits: looking and following run on threads of their own and answer over a channel.
   Embedded it never sets visuals; Patina owns the look. The inspector's buttons and the Finding menu are
