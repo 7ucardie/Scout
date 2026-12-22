@@ -17,6 +17,10 @@ pub enum Rule {
     OddPlace,
     /// A process outside the system and the Applications folder that listens on every interface.
     ListensEverywhere,
+    /// A shell that a language runtime (node, python) started.
+    RuntimeShell,
+    /// A program whose SHA-256 is on the list the user gave.
+    KnownHash,
 }
 
 impl Rule {
@@ -27,6 +31,8 @@ impl Rule {
             Rule::MissingProgram => "missing_program",
             Rule::OddPlace => "odd_place",
             Rule::ListensEverywhere => "listens_everywhere",
+            Rule::RuntimeShell => "runtime_shell",
+            Rule::KnownHash => "known_hash",
         }
     }
 }
@@ -196,6 +202,57 @@ pub fn find(f: &Facts) -> Vec<Finding> {
         }
     }
 
+    // A server taken over through its runtime shows as that runtime starting a shell. Build tools
+    // and coding agents do the same all day, so alone it is only worth a look.
+    let by_pid: HashMap<i64, &Value> = procs
+        .iter()
+        .filter_map(|p| Some((p.get("pid")?.as_i64()?, *p)))
+        .collect();
+    for p in &procs {
+        let (Some(pid), Some(parent)) = (
+            p.get("pid").and_then(Value::as_i64),
+            p.get("ppid")
+                .and_then(Value::as_i64)
+                .and_then(|ppid| by_pid.get(&ppid)),
+        ) else {
+            continue;
+        };
+        let Some(runtime) = runtime(program_name(parent)) else {
+            continue;
+        };
+        if !is_shell(program_name(p)) {
+            continue;
+        }
+        let ppid = parent.get("pid").and_then(Value::as_i64).unwrap_or(0);
+        let serves = conns.iter().any(|c| {
+            c.get("pid").and_then(Value::as_i64) == Some(ppid)
+                && str_of(c, "state").eq_ignore_ascii_case("listen")
+        });
+        let n = talks(pid);
+        let mut why = format!("A shell started by {runtime} (pid {ppid})");
+        if serves {
+            why.push_str(", which accepts connections");
+        }
+        if n > 0 {
+            why.push_str(&format!("; the shell itself talks to {}", hosts_words(n)));
+        }
+        why.push_str(". Build tools and coding agents do this too; a server rarely should");
+        out.push(Finding {
+            rule: Rule::RuntimeShell,
+            weight: match (serves, n > 0) {
+                (_, true) => 3,
+                (true, false) => 2,
+                _ => 1,
+            },
+            subject: str_of(p, "name").to_string(),
+            pid: Some(pid as i32),
+            path: Some(str_of(p, "path").to_string()).filter(|path| !path.is_empty()),
+            why,
+            app: "Redline",
+            remotes: remotes_of(pid),
+        });
+    }
+
     let mut seen_listeners: Vec<(i64, i64)> = Vec::new();
     for c in &conns {
         if !str_of(c, "state").eq_ignore_ascii_case("listen") {
@@ -234,11 +291,137 @@ pub fn find(f: &Facts) -> Vec<Finding> {
         });
     }
 
-    out.sort_by(|a, b| {
+    sort(&mut out);
+    out
+}
+
+/// Most standing out first, then by name.
+pub fn sort(found: &mut [Finding]) {
+    found.sort_by(|a, b| {
         b.weight
             .cmp(&a.weight)
             .then_with(|| a.subject.to_lowercase().cmp(&b.subject.to_lowercase()))
     });
+}
+
+/// The program's file name, or the process's name when its path is unknown.
+fn program_name(p: &Value) -> &str {
+    let path = str_of(p, "path");
+    match path.rsplit('/').next() {
+        Some(file) if !file.is_empty() => file,
+        _ => str_of(p, "name"),
+    }
+}
+
+/// The language runtime this program is: node, bun, deno, python (also Python, python3.13).
+pub fn runtime(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    match name.as_str() {
+        "node" => return Some("Node.js"),
+        "bun" => return Some("Bun"),
+        "deno" => return Some("Deno"),
+        _ => {}
+    }
+    name.strip_prefix("python")
+        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .then_some("Python")
+}
+
+fn is_shell(name: &str) -> bool {
+    // A login shell's name starts with a dash.
+    matches!(
+        name.trim_start_matches('-'),
+        "sh" | "bash" | "zsh" | "dash" | "fish" | "ksh" | "csh" | "tcsh"
+    )
+}
+
+/// The SHA-256 hashes in a text: one per line, or anywhere in a bulletin's own table. Lowercase,
+/// each once.
+pub fn hashes_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if word.len() == 64 && word.chars().all(|c| c.is_ascii_hexdigit()) {
+            let hash = word.to_ascii_lowercase();
+            if !out.contains(&hash) {
+                out.push(hash);
+            }
+        }
+    }
+    out
+}
+
+/// What comparing programs with a list of hashes came to.
+#[derive(Debug, Default, PartialEq)]
+pub struct Compared {
+    pub found: Vec<Finding>,
+    /// Programs whose file was read.
+    pub programs: usize,
+    /// Programs whose file could not be read, or whose path is unknown.
+    pub unread: usize,
+}
+
+/// The programs that run or start by themselves whose hash is on the list. `digest` gives a
+/// file's SHA-256, None when it cannot be read.
+pub fn known_hashes(
+    f: &Facts,
+    wanted: &[String],
+    digest: &dyn Fn(&str) -> Option<String>,
+) -> Compared {
+    let mut out = Compared::default();
+    let mut read: HashMap<String, Option<String>> = HashMap::new();
+    let mut check = |out: &mut Compared, path: &str| -> Option<String> {
+        if let Some(known) = read.get(path) {
+            return known.clone();
+        }
+        let hash = digest(path);
+        match hash {
+            Some(_) => out.programs += 1,
+            None => out.unread += 1,
+        }
+        let hit = hash.filter(|h| wanted.contains(h));
+        read.insert(path.to_string(), hit.clone());
+        hit
+    };
+    let finding = |subject: &str, pid, path: &str, what: &str, hash: String, app| Finding {
+        rule: Rule::KnownHash,
+        weight: 3,
+        subject: subject.to_string(),
+        pid,
+        path: Some(path.to_string()),
+        why: format!("{what}, and its file has a SHA-256 from your list: {hash}"),
+        app,
+        remotes: Vec::new(),
+    };
+    for p in list(f.processes.as_ref(), "processes") {
+        let path = str_of(p, "path");
+        if path.is_empty() {
+            out.unread += 1;
+            continue;
+        }
+        if let Some(hash) = check(&mut out, path) {
+            let pid = p.get("pid").and_then(Value::as_i64).map(|p| p as i32);
+            let name = str_of(p, "name");
+            out.found
+                .push(finding(name, pid, path, "Runs now", hash, "Redline"));
+        }
+    }
+    for item in list(f.startup.as_ref(), "items") {
+        let path = str_of(item, "program");
+        if path.is_empty() || item.get("missing").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if let Some(hash) = check(&mut out, path) {
+            let name = str_of(item, "name");
+            out.found.push(finding(
+                name,
+                None,
+                path,
+                "Starts by itself",
+                hash,
+                "Ignition",
+            ));
+        }
+    }
     out
 }
 
@@ -501,5 +684,79 @@ mod tests {
         assert_eq!(level_word(3), "stands out");
         assert_eq!(level_word(0), "worth a look");
         assert_eq!(Rule::OddPlace.key(), "odd_place");
+    }
+
+    #[test]
+    fn a_runtime_that_starts_a_shell() {
+        let f = Facts {
+            processes: Some(json!({"processes": [
+                {"pid": 10, "ppid": 1, "name": "node", "path": "/opt/homebrew/bin/node"},
+                {"pid": 11, "ppid": 10, "name": "sh", "path": "/bin/sh"},
+                {"pid": 20, "ppid": 1, "name": "Python", "path": "/x/Python.app/Contents/MacOS/Python"},
+                {"pid": 21, "ppid": 20, "name": "bash", "path": "/bin/bash"},
+                {"pid": 30, "ppid": 1, "name": "node", "path": "/opt/homebrew/bin/node"},
+                {"pid": 31, "ppid": 30, "name": "zsh", "path": "/bin/zsh"},
+                {"pid": 40, "ppid": 1, "name": "Terminal", "path": "/System/Applications/Terminal"},
+                {"pid": 41, "ppid": 40, "name": "zsh", "path": "/bin/zsh"},
+                {"pid": 50, "ppid": 10, "name": "git", "path": "/usr/bin/git"}
+            ]})),
+            connections: Some(json!({"connections": [
+                {"pid": 10, "path": "/opt/homebrew/bin/node", "state": "Listen", "local_address": "127.0.0.1", "local_port": 3000},
+                {"pid": 21, "path": "/bin/bash", "state": "Established", "remote_class": "public", "remote_address": "203.0.113.9"}
+            ]})),
+            ..Facts::default()
+        };
+        let found = find(&f);
+        let at = |pid| {
+            found
+                .iter()
+                .find(|x| x.rule == Rule::RuntimeShell && x.pid == Some(pid))
+        };
+        // Its runtime is a server; the shell itself is online; neither.
+        assert_eq!(at(11).unwrap().weight, 2);
+        assert!(
+            at(11)
+                .unwrap()
+                .why
+                .contains("Node.js (pid 10), which accepts connections")
+        );
+        assert_eq!(at(21).unwrap().weight, 3);
+        assert_eq!(at(31).unwrap().weight, 1);
+        // A terminal's shell, and a runtime's other children, are nothing special.
+        assert!(at(41).is_none() && at(50).is_none());
+        for (name, is) in [
+            ("python3.13", true),
+            ("node", true),
+            ("pythonista", false),
+            ("nodemon", false),
+        ] {
+            assert_eq!(runtime(name).is_some(), is, "{name}");
+        }
+    }
+
+    #[test]
+    fn programs_on_a_list_of_hashes() {
+        let (bad, other) = ("ab".repeat(32), "cd".repeat(32));
+        let text = format!(
+            "SHA-256: `{}`\n{bad}  evil.py\nsha1 da39a3ee5e6b4b0d\n",
+            bad.to_uppercase()
+        );
+        assert_eq!(hashes_in(&text), [bad.as_str()]);
+        let digest = |path: &str| match path {
+            "/Users/me/.updater/agent" => Some(bad.clone()),
+            "/private/tmp/x" => None,
+            _ => Some(other.clone()),
+        };
+        let got = known_hashes(&facts(), &hashes_in(&text), &digest);
+        // The same file as a process and as a startup item: both are said, it is read once.
+        let apps: Vec<_> = got.found.iter().map(|f| (f.app, f.pid)).collect();
+        assert_eq!(apps, [("Redline", Some(100)), ("Ignition", None)]);
+        assert!(
+            got.found
+                .iter()
+                .all(|f| f.weight == 3 && f.why.contains(&bad))
+        );
+        // One unreadable, one process without a path; a missing program is not counted.
+        assert_eq!((got.programs, got.unread), (8, 2));
     }
 }

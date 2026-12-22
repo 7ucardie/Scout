@@ -10,7 +10,7 @@ flowchart TD
     A["Look"] --> B["ignition-cli --json<br/>redline-cli --json<br/>relay-cli --json"]
     B --> C{"Every app answered?"}
     C -- "no" --> D["Named: not the whole picture"]
-    C -- "yes" --> E["The rules: unsigned startup item,<br/>a script, a missing program,<br/>an odd place, listening everywhere"]
+    C -- "yes" --> E["The rules: unsigned startup item,<br/>a script, a missing program,<br/>an odd place, listening everywhere,<br/>a shell a runtime started"]
     D --> E
     E --> F["Findings, each with why"]
 ```

@@ -70,9 +70,9 @@ pub fn contain_links(f: &Finding) -> Vec<Link> {
     if let Some(pid) = f.pid {
         out.push(Link::ContainProcess(pid));
     }
-    // A program that is gone leaves nothing to quarantine.
+    // A program that is gone leaves nothing to quarantine; a runtime's shell is the system's own.
     if let Some(path) = f.path.as_deref().filter(|p| !p.is_empty())
-        && f.rule != Rule::MissingProgram
+        && !matches!(f.rule, Rule::MissingProgram | Rule::RuntimeShell)
     {
         out.push(Link::ContainFile(PathBuf::from(path)));
     }
