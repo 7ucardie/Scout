@@ -10,11 +10,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "The tag to release, like v0.3.0; it must match the version in Cargo.toml"
-        required: true
-
-env:
-  TAG: ${{ inputs.tag || github.ref_name }}
+        description: "Leave empty for the version in Cargo.toml"
+        required: false
 
 permissions:
   contents: read
@@ -50,11 +47,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: The tag names the version in Cargo.toml
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
@@ -62,10 +64,12 @@ jobs:
             exit 1
           fi
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          TAG="${TAG:-v$version}"
           [ "${TAG#v}" = "$version" ] || {
             echo "::error::Tag $TAG does not match version $version in Cargo.toml."
             exit 1
           }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Draft release
         run: |
           set -euo pipefail
@@ -81,6 +85,7 @@ jobs:
           notes="scout-cli for Linux servers. On a Mac, Scout is part of Patina."
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes --notes "$notes" --draft $pre
         env:
+          TAG: ${{ steps.tag.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
 
   # scout-cli for Linux servers, x86-64 and arm64: the core without the window.
@@ -98,6 +103,8 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    env:
+      TAG: ${{ needs.create.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,6 +134,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.create.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -146,13 +155,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   publish:
-    needs: [cli-linux, bom]
-    if: ${{ !cancelled() && needs.cli-linux.result == 'success' && needs.bom.result == 'success' }}
+    needs: [create, cli-linux, bom]
+    if: ${{ !cancelled() && needs.create.result == 'success' && needs.cli-linux.result == 'success' && needs.bom.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write # the attestation is signed with this run's identity
       attestations: write
+    env:
+      TAG: ${{ needs.create.outputs.tag }}
     steps:
       - name: SHA256SUMS for every release file
         run: |
