@@ -24,11 +24,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A release started from main after a green merge does not wait for CI on a second Mac: this commit's
+  # CI already passed. A pushed tag on a commit CI never saw still runs it.
+  tested:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      green: ${{ steps.look.outputs.tested }}
+    steps:
+      - id: look
+        uses: 7ucardie/Patina/.github/actions/mac@e23f48a44d6b664f8a38aca42ecb20b70c70db81ba40140e0938c9d44f7b5532 # main
+
   ci:
+    needs: tested
+    if: needs.tested.outputs.green != 'true'
     uses: ./.github/workflows/ci.yml
 
   create:
-    needs: ci
+    needs: [tested, ci]
+    # Success by name: a job that got no Mac is cancelled, and failure() does not count that.
+    if: ${{ !cancelled() && needs.tested.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.ci.result) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -68,6 +86,7 @@ jobs:
   # scout-cli for Linux servers, x86-64 and arm64: the core without the window.
   cli-linux:
     needs: create
+    if: ${{ !cancelled() && needs.create.result == 'success' }}
     permissions:
       contents: write
     strategy:
@@ -104,6 +123,7 @@ jobs:
 
   bom:
     needs: create
+    if: ${{ !cancelled() && needs.create.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -127,6 +147,7 @@ jobs:
 
   publish:
     needs: [cli-linux, bom]
+    if: ${{ !cancelled() && needs.cli-linux.result == 'success' && needs.bom.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
