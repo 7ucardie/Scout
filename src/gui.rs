@@ -591,6 +591,7 @@ impl App {
         TableBuilder::new(ui)
             .striped(true)
             .sense(egui::Sense::click())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::auto().at_least(110.0))
             .column(Column::auto().at_least(170.0).clip(true))
             .column(Column::remainder().clip(true))

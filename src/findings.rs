@@ -125,7 +125,11 @@ pub fn find(f: &Facts) -> Vec<Finding> {
         let program = item.get("program").and_then(Value::as_str);
         let signed = str_of(item, "signed_by");
         let missing = item.get("missing").and_then(Value::as_bool) == Some(true);
-        let pid = program.and_then(|p| running.get(p).copied());
+        // Two items can name one program: only the one launchd says runs gets the process.
+        let idle = matches!(str_of(item, "state"), "Loaded" | "Not loaded");
+        let pid = program
+            .filter(|_| !idle)
+            .and_then(|p| running.get(p).copied());
         let mut why_running = String::new();
         let mut extra = 0;
         if let Some(pid) = pid {
@@ -148,11 +152,19 @@ pub fn find(f: &Facts) -> Vec<Finding> {
         };
         match signed {
             // A missing program cannot be signed: that finding says enough.
-            "unsigned" | "unknown" | "" if program.is_some() && !missing => out.push(base(
+            "unsigned" if program.is_some() && !missing => out.push(base(
                 Rule::UnsignedStartup,
                 2,
                 format!(
                     "Starts by itself ({}) and no identified developer signed its program",
+                    str_of(item, "starts")
+                ),
+            )),
+            "unknown" | "" if program.is_some() && !missing => out.push(base(
+                Rule::UnsignedStartup,
+                1,
+                format!(
+                    "Starts by itself ({}), and who signed its program could not be read",
                     str_of(item, "starts")
                 ),
             )),
@@ -600,6 +612,34 @@ mod tests {
                 .iter()
                 .any(|f| f.subject == "com.acme.sync" || f.subject == "com.apple.x")
         );
+    }
+
+    #[test]
+    fn a_signature_nobody_could_read_is_not_a_missing_one() {
+        let facts = Facts {
+            startup: Some(json!({"items": [
+                {"name": "com.acme.socket", "program": "/Library/PrivilegedHelperTools/com.acme.socket", "signed_by": "unknown", "starts": "at boot", "state": "Loaded", "apple": false, "missing": false}
+            ]})),
+            ..Facts::default()
+        };
+        let socket = by(&find(&facts), Rule::UnsignedStartup, "com.acme.socket");
+        assert_eq!(socket.weight, 1);
+        assert!(socket.why.contains("could not be read"), "{}", socket.why);
+    }
+
+    #[test]
+    fn only_the_item_that_runs_is_said_to_run() {
+        let item = |id: &str, state: &str| json!({"id": id, "name": id, "program": "/opt/homebrew/bin/vpnd", "signed_by": "ad hoc", "starts": "at boot", "state": state, "apple": false, "missing": false});
+        let facts = Facts {
+            startup: Some(json!({"items": [item("agent", "Loaded"), item("daemon", "Running")]})),
+            processes: Some(
+                json!({"processes": [{"pid": 833, "name": "vpnd", "path": "/opt/homebrew/bin/vpnd"}]}),
+            ),
+            ..Facts::default()
+        };
+        let found = find(&facts);
+        assert_eq!(by(&found, Rule::UnsignedStartup, "agent").pid, None);
+        assert_eq!(by(&found, Rule::UnsignedStartup, "daemon").pid, Some(833));
     }
 
     #[test]
