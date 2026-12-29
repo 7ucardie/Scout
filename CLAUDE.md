@@ -23,6 +23,10 @@ documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) and example.com/.
 
 ## Rules
 
+- Code by [ponytail](https://github.com/DietrichGebert/ponytail): the smallest change that fully solves the task.
+  In this order: leave it out, reuse what is here, std or macOS itself, a crate already in Cargo.toml, and only
+  then new code. No new dependency for a few lines, no option or abstraction nobody asked for; deleting beats
+  adding. Never cut checks on input from outside, errors that would lose data, security, accessibility or tests.
 - Scout only reads. No call stops, pauses, signals, disables or blocks anything; acting belongs to the
   apps that already can, behind their dialogs, and to Contain (Patina#8). Scout reaches Contain only
   through `Link::ContainProcess`, `ContainFile` and `ContainAddress`, raised by Contain… embedded;
