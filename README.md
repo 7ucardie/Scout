@@ -15,7 +15,7 @@ and why.
 
 | Finding | Level | From |
 | --- | --- | --- |
-| A startup item no identified developer signed | unusual; stands out when it runs and talks to the internet | Ignition, linked to Redline and Relay |
+| A startup item no identified developer signed | unusual, or worth a look when the signature could not be read; stands out when it runs and talks to the internet | Ignition, linked to Redline and Relay |
 | A startup item signed ad hoc, or that starts a script | worth a look | Ignition |
 | A startup item whose program is gone | worth a look | Ignition |
 | A process running from a temporary folder or Downloads | unusual; stands out when it talks to the internet | Redline, linked to Relay |
