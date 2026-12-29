@@ -607,9 +607,16 @@ impl App {
                 body.rows(24.0, shown.len(), |mut row| {
                     let i = row.index();
                     let f = &shown[i];
-                    row.set_selected(self.selected == Some(i));
+                    let selected = self.selected == Some(i);
+                    row.set_selected(selected);
                     row.col(|ui| {
-                        ui.label(level(ui, f.weight));
+                        let text = level(ui, f.weight);
+                        // Red on the blue of a selected row cannot be read.
+                        ui.label(if selected {
+                            text.color(ui.visuals().text_color())
+                        } else {
+                            text
+                        });
                     });
                     row.col(|ui| {
                         ui.label(match f.pid {
