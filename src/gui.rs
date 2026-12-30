@@ -86,12 +86,22 @@ pub fn contain_links(f: &Finding) -> Vec<Link> {
     out
 }
 
+/// The name its process goes by in Relay and Follow: a startup item is named by its label, but
+/// what runs is its program.
+fn process_name(f: &Finding) -> String {
+    f.path
+        .as_deref()
+        .filter(|_| f.app == "Ignition")
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .map_or(f.subject.clone(), |n| n.to_string_lossy().into_owned())
+}
+
 /// The actions a finding offers, in the order shown. Plain, so it is tested. Contain only exists
 /// in Patina: on its own Scout has no way to hand it a target.
 pub fn actions_for(f: &Finding, embedded: bool) -> Vec<(String, Action)> {
     let mut out = Vec::new();
     if let Some(pid) = f.pid {
-        out.push(("Follow".to_string(), Action::Follow(pid, f.subject.clone())));
+        out.push(("Follow".to_string(), Action::Follow(pid, process_name(f))));
         out.push((
             "Inspect in Redline".to_string(),
             Action::Link(Link::Process(pid)),
@@ -106,7 +116,7 @@ pub fn actions_for(f: &Finding, embedded: bool) -> Vec<(String, Action)> {
     if f.app == "Relay" || f.pid.is_some() {
         out.push((
             "Show in Relay".to_string(),
-            Action::Link(Link::Network(f.subject.clone())),
+            Action::Link(Link::Network(process_name(f))),
         ));
     }
     if let Some(path) = &f.path {
@@ -773,6 +783,16 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn a_startup_item_is_followed_by_its_program() {
+        let mut f = finding("Ignition", Some(8), 3);
+        f.subject = "com.update.agent".into();
+        let all: Vec<Action> = actions_for(&f, false).into_iter().map(|(_, a)| a).collect();
+        assert!(all.contains(&Action::Follow(8, "agent".into())));
+        assert!(all.contains(&Action::Link(Link::Network("agent".into()))));
+        assert!(all.contains(&Action::Link(Link::Startup("com.update.agent".into()))));
     }
 
     #[test]
